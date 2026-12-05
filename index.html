@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Random Password Generator</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    max-width: 640px; margin: 2rem auto; padding: 0 1rem;
+    background: Canvas; color: CanvasText; line-height: 1.5;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: .25rem; }
+  p.sub { color: GrayText; margin-top: 0; }
+  .card { border: 1px solid ButtonBorder; border-radius: 12px; padding: 1.25rem; margin-top: 1rem; }
+  #output {
+    width: 100%; font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    font-size: 1.15rem; word-break: break-all; padding: .75rem;
+    border: 1px solid ButtonBorder; border-radius: 8px; background: Field; color: FieldText;
+  }
+  .row { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; flex-wrap: wrap; }
+  button {
+    font: inherit; padding: .5rem 1rem; border-radius: 8px; cursor: pointer;
+    border: 1px solid ButtonBorder; background: ButtonFace; color: ButtonText;
+  }
+  button.primary { background: AccentColor; color: AccentColorText; border-color: transparent; }
+  label { display: flex; align-items: center; gap: .4rem; }
+  input[type="range"] { flex: 1; min-width: 120px; }
+  .meter { height: 8px; border-radius: 4px; background: ButtonFace; overflow: hidden; margin-top: .5rem; }
+  .meter > div { height: 100%; width: 0; transition: width .2s; }
+  #strengthLabel { font-weight: 600; }
+  #history { list-style: none; padding: 0; margin: .5rem 0 0; }
+  #history li {
+    font-family: ui-monospace, Consolas, monospace; word-break: break-all;
+    padding: .4rem .5rem; border-bottom: 1px solid ButtonBorder; cursor: pointer;
+  }
+  #history li:hover { background: ButtonFace; }
+  .hint { font-size: .85rem; color: GrayText; }
+  .error { color: #c0392b; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Random Password Generator</h1>
+<p class="sub">Strong, random passwords generated entirely in your browser — nothing is sent anywhere.</p>
+
+<div class="card">
+  <div id="output" aria-live="polite">Click Generate to create a password.</div>
+  <div class="meter" aria-hidden="true"><div id="meterFill"></div></div>
+  <div class="row">
+    <span>Strength: <span id="strengthLabel">—</span></span>
+    <span id="entropy" class="hint"></span>
+  </div>
+  <div class="row">
+    <button class="primary" id="generateBtn">Generate</button>
+    <button id="copyBtn">Copy</button>
+    <button id="regenBtn" title="Generate again with the same settings">Regenerate</button>
+  </div>
+  <p id="msg" class="hint" aria-live="polite"></p>
+</div>
+
+<div class="card">
+  <h2 style="font-size:1.1rem;margin:0 0 .5rem">Options</h2>
+  <div class="row">
+    <label for="length">Length: <strong id="lengthVal">16</strong></label>
+    <input type="range" id="length" min="4" max="64" value="16">
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="lower" checked> Lowercase (a–z)</label>
+    <label><input type="checkbox" id="upper" checked> Uppercase (A–Z)</label>
+    <label><input type="checkbox" id="digits" checked> Digits (0–9)</label>
+    <label><input type="checkbox" id="symbols" checked> Symbols (!@#$…)</label>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="noAmbiguous"> Exclude ambiguous characters (0 O l 1 I)</label>
+  </div>
+  <div class="row">
+    <label for="count">How many: </label>
+    <select id="count">
+      <option value="1">1 password</option>
+      <option value="3">3 passwords</option>
+      <option value="5" selected>5 passwords</option>
+      <option value="10">10 passwords</option>
+    </select>
+    <span class="hint">Pick one from the list below, or copy them all.</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="font-size:1.1rem;margin:0">Generated passwords</h2>
+  <p class="hint">Click any password to copy it. History is kept only in this page session.</p>
+  <ul id="history"></ul>
+  <div class="row"><button id="clearBtn">Clear history</button></div>
+</div>
+
+<script>
+"use strict";
+
+const SETS = {
+  lower: "abcdefghijklmnopqrstuvwxyz",
+  upper: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  digits: "0123456789",
+  symbols: "!@#$%^&*()-_=+[]{};:,.<>/?~"
+};
+const AMBIGUOUS = "0O1lI";
+
+const $ = (id) => document.getElementById(id);
+const output = $("output"), meterFill = $("meterFill"),
+      strengthLabel = $("strengthLabel"), entropyEl = $("entropy"),
+      msg = $("msg"), historyList = $("history");
+
+function activeCharset() {
+  let chars = "";
+  if ($("lower").checked) chars += SETS.lower;
+  if ($("upper").checked) chars += SETS.upper;
+  if ($("digits").checked) chars += SETS.digits;
+  if ($("symbols").checked) chars += SETS.symbols;
+  if ($("noAmbiguous").checked) {
+    chars = [...chars].filter((c) => !AMBIGUOUS.includes(c)).join("");
+  }
+  return chars;
+}
+
+// Cryptographically secure random index in [0, n) without modulo bias.
+function secureIndex(n) {
+  const bytes = new Uint32Array(1);
+  const limit = Math.floor(0x100000000 / n) * n;
+  let x;
+  do { crypto.getRandomValues(bytes); x = bytes[0]; } while (x >= limit);
+  return x % n;
+}
+
+function generateOne(length, chars) {
+  let out = "";
+  for (let i = 0; i < length; i++) out += chars[secureIndex(chars.length)];
+  return out;
+}
+
+// Shannon entropy estimate in bits: length * log2(pool size).
+function entropyBits(length, poolSize) {
+  return Math.round(length * Math.log2(poolSize) * 10) / 10;
+}
+
+function strengthOf(bits) {
+  if (bits < 28)  return ["Very weak", "#c0392b", 12];
+  if (bits < 36)  return ["Weak", "#e67e22", 28];
+  if (bits < 60)  return ["Fair", "#f1c40f", 50];
+  if (bits < 80)  return ["Strong", "#2ecc71", 75];
+  return ["Very strong", "#27ae60", 100];
+}
+
+function showPassword(pw, bits) {
+  output.textContent = pw;
+  const [label, color, pct] = strengthOf(bits);
+  strengthLabel.textContent = label;
+  strengthLabel.style.color = color;
+  meterFill.style.width = pct + "%";
+  meterFill.style.background = color;
+  entropyEl.textContent = bits + " bits of entropy";
+}
+
+function addToHistory(pw) {
+  const li = document.createElement("li");
+  li.textContent = pw;
+  li.title = "Click to copy";
+  li.addEventListener("click", () => copyText(pw));
+  historyList.prepend(li);
+  while (historyList.children.length > 20) historyList.lastChild.remove();
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    msg.textContent = "Copied to clipboard.";
+  } catch (e) {
+    // Fallback for non-secure contexts.
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); msg.textContent = "Copied to clipboard."; }
+    catch (err) { msg.textContent = "Copy failed — select the password manually."; }
+    ta.remove();
+  }
+  setTimeout(() => { msg.textContent = ""; }, 2000);
+}
+
+function generate() {
+  const chars = activeCharset();
+  if (!chars) {
+    output.textContent = "";
+    strengthLabel.textContent = "—";
+    meterFill.style.width = "0";
+    entropyEl.textContent = "";
+    msg.innerHTML = '<span class="error">Select at least one character set.</span>';
+    return;
+  }
+  const length = Number($("length").value);
+  const count = Number($("count").value);
+  const bits = entropyBits(length, chars.length);
+  const passwords = [];
+  for (let i = 0; i < count; i++) passwords.push(generateOne(length, chars));
+  showPassword(passwords[0], bits);
+  passwords.forEach(addToHistory);
+  msg.textContent = count > 1
+    ? count + " passwords generated — the first is shown above."
+    : "Password generated.";
+}
+
+$("length").addEventListener("input", (e) => { $("lengthVal").textContent = e.target.value; });
+$("generateBtn").addEventListener("click", generate);
+$("regenBtn").addEventListener("click", generate);
+$("copyBtn").addEventListener("click", () => {
+  const pw = output.textContent;
+  if (pw && !pw.startsWith("Click Generate")) copyText(pw);
+  else msg.textContent = "Generate a password first.";
+});
+$("clearBtn").addEventListener("click", () => { historyList.innerHTML = ""; });
+
+generate();
+</script>
+</body>
+</html>
